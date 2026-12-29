@@ -1,14 +1,20 @@
 name: planning board sync
 
-# Adds every open Epic and Spek issue in the org to the public planning board
-# (https://github.com/orgs/projectbluefin/projects/2). Membership is driven by
-# the org issue type only; set the type on the issue and the next run adds it.
-# Closing and archiving are handled by the board's built-in workflows.
+# Daily status board sync for https://github.com/orgs/projectbluefin/projects/2.
+# Tracks active native issues and review-ready non-bot PRs across the org,
+# sets Status/Track/Priority/Kind single-select fields, and prunes OPEN items
+# that no longer match. Closed/merged items are left to the board's built-in
+# Done and auto-archive workflows.
 
 on:
   schedule:
-    - cron: '23 * * * *'
+    - cron: '23 11 * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview changes without modifying the board
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -21,23 +27,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
       - name: Generate mergeraptor app token
         id: app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
         with:
-          app-id: ${{ secrets.MERGERAPTOR_APP_ID }}
+          client-id: ${{ secrets.MERGERAPTOR_APP_ID }}
           private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
           owner: projectbluefin
 
-      - name: Add open epics and speks
+      - name: Sync status board
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
         run: |
           set -euo pipefail
-          gh api -X GET search/issues --paginate \
-            -f q='org:projectbluefin is:issue is:open archived:false type:Epic,Spek' \
-            -f per_page=100 --jq '.items[].html_url' |
-          while read -r url; do
-            gh project item-add 2 --owner projectbluefin --url "$url" >/dev/null
-            echo "tracked $url"
-          done
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 scripts/sync_status_board.py --dry-run
+          else
+            python3 scripts/sync_status_board.py
+          fi
