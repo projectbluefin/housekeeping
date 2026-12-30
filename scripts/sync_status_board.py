@@ -183,6 +183,8 @@ def fetch_project(client: GitHubClient) -> dict[str, Any]:
                 options {
                   id
                   name
+                  color
+                  description
                 }
               }
             }
@@ -320,9 +322,14 @@ def ensure_fields(
                 for name, _ in missing:
                     opt_map[name] = name
             else:
-                # Preserve existing options (e.g. Done/Todo) and append missing ones.
+                # Preserve existing options (including id/color/description) and append missing ones.
                 existing_inputs = [
-                    {"name": opt["name"], "color": "GRAY", "description": ""}
+                    {
+                        "id": opt["id"],
+                        "name": opt["name"],
+                        "color": opt.get("color") or "GRAY",
+                        "description": opt.get("description") or "",
+                    }
                     for opt in field["options"]
                 ]
                 new_inputs = [
@@ -413,6 +420,77 @@ def delete_item(client: GitHubClient, project_id: str, item_id: str) -> None:
     }
     """
     client.graphql(mutation, {"projectId": project_id, "itemId": item_id})
+
+
+def prune_empty_status_options(
+    client: GitHubClient,
+    project: dict[str, Any],
+    used_status_names: set[str],
+    dry_run: bool,
+) -> list[str]:
+    status_field = next(
+        (
+            node
+            for node in project["fields"]["nodes"]
+            if node and node.get("name") == "Status" and "options" in node
+        ),
+        None,
+    )
+    if not status_field:
+        return []
+
+    desired_names = {name for name, _ in STATUS_OPTIONS}
+    keep: list[dict[str, Any]] = []
+    removed: list[str] = []
+
+    for opt in status_field["options"]:
+        if opt["name"] in desired_names or opt["name"] in used_status_names:
+            keep.append(opt)
+        else:
+            removed.append(opt["name"])
+
+    if not removed:
+        return []
+
+    if dry_run:
+        print(f"[dry-run] would remove empty Status options: {removed}")
+        return removed
+
+    mutation = """
+    mutation($fieldId: ID!, $name: String!, $options: [ProjectV2SingleSelectFieldOptionInput!]!) {
+      updateProjectV2Field(input: {
+        fieldId: $fieldId,
+        name: $name,
+        singleSelectOptions: $options
+      }) {
+        projectV2Field {
+          ... on ProjectV2SingleSelectField {
+            id
+            options { id name }
+          }
+        }
+      }
+    }
+    """
+    options_input = [
+        {
+            "id": opt["id"],
+            "name": opt["name"],
+            "color": opt.get("color") or "GRAY",
+            "description": opt.get("description") or "",
+        }
+        for opt in keep
+    ]
+    client.graphql(
+        mutation,
+        {
+            "fieldId": status_field["id"],
+            "name": "Status",
+            "options": options_input,
+        },
+    )
+    print(f"removed empty Status options: {removed}")
+    return removed
 
 
 def write_summary(lines: list[str]) -> None:
@@ -530,12 +608,34 @@ def main() -> int:
     status_counts = collections.Counter(v["fields"]["Status"] for v in desired.values())
     track_counts = collections.Counter(v["fields"]["Track"] for v in desired.values())
 
+    used_status_names = set(status_counts.keys())
+    for content_id, proj_item in by_content_id.items():
+        if content_id in desired:
+            continue
+        if proj_item["content"].get("state") == "OPEN":
+            continue
+        for fv in proj_item.get("fieldValues", {}).get("nodes", []):
+            if fv and fv.get("field") and fv["field"].get("name") == "Status" and fv.get("name"):
+                used_status_names.add(fv["name"])
+
+    removed_options = prune_empty_status_options(
+        client,
+        project,
+        used_status_names=used_status_names,
+        dry_run=args.dry_run,
+    )
+
     mode = "DRY RUN" if args.dry_run else "LIVE"
     summary = [
         f"### Status Board Sync ({mode})",
         "",
         f"- **Tracked:** {len(desired)} ({issue_count} issues, {pr_count} PRs)",
         f"- **Added:** {added} | **Updated:** {updated} | **Removed:** {removed}",
+        *(
+            [f"- **Removed empty Status columns:** {', '.join(removed_options)}"]
+            if removed_options
+            else []
+        ),
         "",
         "| Status | Count |",
         "|---|---:|",
