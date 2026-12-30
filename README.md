@@ -10,9 +10,9 @@ Org-wide maintenance workflows for `projectbluefin`.
 status board over native issues and PRs:
 
 - **Status:** `Waiting on PR`, `In Progress`, `PR Review`, `Needs Decision`, `Needs Human`, `Actionable`
-- **Track:** `Dakota`, `Utah`, `Server`, `Common & Tooling`, `QA`, `Hive & Docs`, `Other`
+- **Track:** `Dakota`, `Server`, `Common & Tooling`, `QA`, `Hive & Docs`, `Other`
 - **Priority:** `P0` (`priority/critical-urgent`), `Normal`
 - **Kind:** `Issue`, `PR`
 
-Excludes archived repos and `stage/005-excluded`, and skips draft/Renovate/Dependabot PRs.
+Excludes archived repos, `stage/005-excluded`, `utah`, and `utah-packages`, and skips draft/Renovate/Dependabot PRs.
 Closed and merged items are left to the board's built-in `Done` and auto-archive workflows.
