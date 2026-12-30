@@ -41,7 +41,6 @@ STATUS_OPTIONS = [
 
 TRACK_MAP: dict[str, set[str]] = {
     "Dakota": {"dakota", "dakota-iso", "fsdk-containers"},
-    "Utah": {"utah", "utah-packages"},
     "Server": {"server", "knuckle", "bluespeed", "homeserver"},
     "Common & Tooling": {
         "common",
@@ -56,6 +55,9 @@ TRACK_MAP: dict[str, set[str]] = {
     "Hive & Docs": {"contribute", "knowledge-mcp", "documentation", "website"},
 }
 
+EXCLUDED_REPOS = ("utah", "utah-packages")
+EXCLUDED_REPO_FILTER = " ".join(f"-repo:{ORG}/{r}" for r in EXCLUDED_REPOS)
+
 TRACK_OPTIONS = [(name, "GRAY") for name in (*TRACK_MAP.keys(), "Other")]
 PRIORITY_OPTIONS = [("P0", "RED"), ("Normal", "GRAY")]
 KIND_OPTIONS = [("Issue", "BLUE"), ("PR", "PURPLE")]
@@ -64,14 +66,17 @@ KIND_OPTIONS = [("Issue", "BLUE"), ("PR", "PURPLE")]
 ISSUE_QUERIES = [
     (
         f"org:{ORG} is:issue is:open archived:false -label:stage/005-excluded "
+        f"{EXCLUDED_REPO_FILTER} "
         "label:stage/040-covered-by-pr,hive/waiting-on-pr,has-open-pr"
     ),
     (
         f"org:{ORG} is:issue is:open archived:false -label:stage/005-excluded "
+        f"{EXCLUDED_REPO_FILTER} "
         "label:stage/020-claimed,hive/claimed-by-human,hive/claimed-by-scanner"
     ),
     (
         f"org:{ORG} is:issue is:open archived:false -label:stage/005-excluded "
+        f"{EXCLUDED_REPO_FILTER} "
         "label:stage/045-needs-decision,needs-decision,decision-needed,"
         "needs-human,stage/010-actionable"
     ),
@@ -79,7 +84,7 @@ ISSUE_QUERIES = [
 
 PR_QUERY = (
     f"org:{ORG} is:pr is:open -is:draft -author:app/renovate "
-    "-author:app/dependabot archived:false review:required"
+    f"-author:app/dependabot archived:false {EXCLUDED_REPO_FILTER} review:required"
 )
 
 
@@ -422,29 +427,30 @@ def delete_item(client: GitHubClient, project_id: str, item_id: str) -> None:
     client.graphql(mutation, {"projectId": project_id, "itemId": item_id})
 
 
-def prune_empty_status_options(
+def prune_empty_options(
     client: GitHubClient,
     project: dict[str, Any],
-    used_status_names: set[str],
+    field_name: str,
+    desired_names: set[str],
+    used_names: set[str],
     dry_run: bool,
 ) -> list[str]:
-    status_field = next(
+    field = next(
         (
             node
             for node in project["fields"]["nodes"]
-            if node and node.get("name") == "Status" and "options" in node
+            if node and node.get("name") == field_name and "options" in node
         ),
         None,
     )
-    if not status_field:
+    if not field:
         return []
 
-    desired_names = {name for name, _ in STATUS_OPTIONS}
     keep: list[dict[str, Any]] = []
     removed: list[str] = []
 
-    for opt in status_field["options"]:
-        if opt["name"] in desired_names or opt["name"] in used_status_names:
+    for opt in field["options"]:
+        if opt["name"] in desired_names or opt["name"] in used_names:
             keep.append(opt)
         else:
             removed.append(opt["name"])
@@ -453,7 +459,7 @@ def prune_empty_status_options(
         return []
 
     if dry_run:
-        print(f"[dry-run] would remove empty Status options: {removed}")
+        print(f"[dry-run] would remove empty {field_name} options: {removed}")
         return removed
 
     mutation = """
@@ -484,12 +490,12 @@ def prune_empty_status_options(
     client.graphql(
         mutation,
         {
-            "fieldId": status_field["id"],
-            "name": "Status",
+            "fieldId": field["id"],
+            "name": field_name,
             "options": options_input,
         },
     )
-    print(f"removed empty Status options: {removed}")
+    print(f"removed empty {field_name} options: {removed}")
     return removed
 
 
@@ -609,19 +615,35 @@ def main() -> int:
     track_counts = collections.Counter(v["fields"]["Track"] for v in desired.values())
 
     used_status_names = set(status_counts.keys())
+    used_track_names = set(track_counts.keys())
     for content_id, proj_item in by_content_id.items():
         if content_id in desired:
             continue
         if proj_item["content"].get("state") == "OPEN":
             continue
         for fv in proj_item.get("fieldValues", {}).get("nodes", []):
-            if fv and fv.get("field") and fv["field"].get("name") == "Status" and fv.get("name"):
+            if not fv or not fv.get("field") or not fv.get("name"):
+                continue
+            fname = fv["field"].get("name")
+            if fname == "Status":
                 used_status_names.add(fv["name"])
+            elif fname == "Track":
+                used_track_names.add(fv["name"])
 
-    removed_options = prune_empty_status_options(
+    removed_status_options = prune_empty_options(
         client,
         project,
-        used_status_names=used_status_names,
+        field_name="Status",
+        desired_names={name for name, _ in STATUS_OPTIONS},
+        used_names=used_status_names,
+        dry_run=args.dry_run,
+    )
+    removed_track_options = prune_empty_options(
+        client,
+        project,
+        field_name="Track",
+        desired_names={name for name, _ in TRACK_OPTIONS},
+        used_names=used_track_names,
         dry_run=args.dry_run,
     )
 
@@ -632,8 +654,13 @@ def main() -> int:
         f"- **Tracked:** {len(desired)} ({issue_count} issues, {pr_count} PRs)",
         f"- **Added:** {added} | **Updated:** {updated} | **Removed:** {removed}",
         *(
-            [f"- **Removed empty Status columns:** {', '.join(removed_options)}"]
-            if removed_options
+            [f"- **Removed empty Status columns:** {', '.join(removed_status_options)}"]
+            if removed_status_options
+            else []
+        ),
+        *(
+            [f"- **Removed empty Track columns:** {', '.join(removed_track_options)}"]
+            if removed_track_options
             else []
         ),
         "",
